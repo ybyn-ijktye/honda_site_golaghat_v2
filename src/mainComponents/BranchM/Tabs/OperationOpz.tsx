@@ -24,8 +24,27 @@ import { useGetMyLeavesQuery } from "@/redux-store/services/NewFeatures/leaveApi
 import { useGetBikePricesQuery } from "@/redux-store/services/BikeSystemApi/bikePriceApi";
 
 const OperationOpz = () => {
+  // Counts only (limit 1): every live form in the branch, then by stage.
   const { data: saleFormData, isLoading: saleFormLoading } =
-    useGetSaleFormsQuery({ deleteRequest: "REQUESTED", limit: 1 });
+    useGetSaleFormsQuery({ limit: 1 });
+  const { data: withFinanceData } = useGetSaleFormsQuery({
+    status: "PENDING_FINANCE",
+    limit: 1,
+  });
+  const { data: approvedData } = useGetSaleFormsQuery({
+    status: "FINANCE_APPROVED",
+    limit: 1,
+  });
+  const { data: deleteRequestData } = useGetSaleFormsQuery({
+    deleteRequest: "REQUESTED",
+    limit: 1,
+  });
+  const deleteRequests = deleteRequestData?.pagination.total ?? 0;
+  const saleFormBreakdown = [
+    `${withFinanceData?.pagination.total ?? 0} with Finance`,
+    `${approvedData?.pagination.total ?? 0} approved`,
+    `${deleteRequests} delete request${deleteRequests === 1 ? "" : "s"}`,
+  ].join(" · ");
 
   const { data: vasData, isLoading: vasLoading } = useGetAllVASQuery({
     page: 1,
@@ -89,10 +108,11 @@ const OperationOpz = () => {
       value: saleFormData?.pagination.total ?? 0,
       icon: ClipboardList,
       loading: saleFormLoading,
-      description: "Delete requests awaiting your approval",
+      description: saleFormBreakdown,
       ctaText: "Open Sale Forms",
       ctaHref: "/manager/sale-forms",
-      highlight: (saleFormData?.pagination.total ?? 0) > 0,
+      // Draws the eye while delete requests wait for approval.
+      highlight: deleteRequests > 0,
     },
     {
       title: "Apply Leave",

@@ -7,9 +7,11 @@ import {
   ACCESSORY_KEYS,
   ACCESSORY_LABELS,
   accessoryTotal,
-  saleTotal,
+  saleBill,
   formatRupees,
   type SaleForm,
+  insuranceTermText,
+  customerSignatureName,
 } from "@/types/saleForm.types";
 
 /**
@@ -55,6 +57,15 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; font-size: 8.5pt; c
 .fld .v { display: block; margin-top: .5mm; font-weight: 600; font-size: 9pt; min-height: 5mm; border-bottom: 1px dotted #000; }
 .sig { min-height: 17mm; padding: 1mm 2mm; font-weight: 700; font-size: 7.5pt; }
 .sig .v { display: block; margin-top: 1mm; font-weight: 600; font-size: 8pt; }
+.bills { display: grid; grid-template-columns: 1fr 1fr; gap: 2mm; padding: 2mm; border-top: 1.2px solid #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.bill { border: 1px solid; border-radius: 1.5mm; padding: 1mm 2mm; }
+.bill.green { background: #ecfdf5; border-color: #a7f3d0; color: #022c22; }
+.bill.blue { background: #f0f9ff; border-color: #bae6fd; color: #0c4a6e; align-self: start; }
+.bill .bh { font-weight: 700; font-size: 7pt; letter-spacing: .5px; margin-bottom: .5mm; }
+.bl { display: flex; justify-content: space-between; gap: 2mm; font-size: 8pt; line-height: 4.4mm; }
+.bl.sub { padding-left: 3mm; font-size: 7pt; line-height: 3.8mm; }
+.bl.strong { font-weight: 700; border-top: 1px solid currentColor; margin-top: .6mm; padding-top: .4mm; }
+.bl .amt { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .foot { display: flex; justify-content: space-between; padding: 1mm 2mm; font-size: 6.5pt; color: #444; border-top: 1px solid #000; }
 `;
 
@@ -62,6 +73,13 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; font-size: 8.5pt; c
 const Boxes = ({ value, n }: { value?: string; n: number }) => (
   <div className='line' style={{ flex: n }}>
     {(value ?? "").toUpperCase()}
+  </div>
+);
+
+const BillLine = ({ k, v, strong, sub }: { k: string; v: string; strong?: boolean; sub?: boolean }) => (
+  <div className={`bl${strong ? " strong" : ""}${sub ? " sub" : ""}`}>
+    <span>{k}</span>
+    <span className='amt'>{v}</span>
   </div>
 );
 
@@ -100,12 +118,16 @@ const PaperForm = ({ f }: { f: SaleForm }) => {
     ...ACCESSORY_KEYS.filter((k) => f.accessories?.[k]).map((k) => ({ price: f.accessory_prices?.[k] ?? "" })),
     ...extras,
   ]);
-  const plansTotal = (f.vas_plans ?? [])
-    .filter((p) => f.membership?.[p.key])
-    .reduce((sum, p) => sum + (p.price || 0), 0);
+  // Once Finance approves, its down payment is the one that counts.
+  const approvedDownPayment = f.financeReview?.downPaymentAmount;
+  const bill = saleBill(f, approvedDownPayment ?? undefined);
   const signedByOtp = f.customerOtp?.verifiedAt
     ? `Verified by OTP on ${new Date(f.customerOtp.verifiedAt).toLocaleString("en-IN")}${
         f.customerOtp.verifiedPhone ? ` (+91 ${f.customerOtp.verifiedPhone})` : ""
+      }${
+        f.customerOtp.downPaymentConfirmed != null
+          ? ` · agreed down payment ${formatRupees(f.customerOtp.downPaymentConfirmed)} paid`
+          : ""
       }`
     : "";
 
@@ -182,16 +204,10 @@ const PaperForm = ({ f }: { f: SaleForm }) => {
           <Row sn={13} label='PRICE (EX.SHOWROOM)'>
             <Boxes value={v.ex_showroom_price} n={7} />
           </Row>
-          <Row sn={14} label='INSURANCE'>
-            <span className='tl'>
-              <Tick on={f.insurance.insurance_1_plus_5_year} />
-              1+5 Yr
-            </span>
+          <Row sn={14} label='INSURANCE TERM'>
+            <span className='v'>{insuranceTermText(f.insurance)}</span>
           </Row>
-          <Row sn={15} label='INSURANCE'>
-            <span className='tl'>
-              <Tick on={f.insurance.insurance_5_year} />5 Yr
-            </span>
+          <Row sn={15} label='INSURANCE PRICE'>
             {f.insurance.insurance_price && (
               <span className='v'>{formatRupees(Number(f.insurance.insurance_price))}</span>
             )}
@@ -203,6 +219,13 @@ const PaperForm = ({ f }: { f: SaleForm }) => {
             </span>
             {f.registration.registration_price && (
               <span className='v'>{formatRupees(Number(f.registration.registration_price))}</span>
+            )}
+            <span className='tl' style={{ marginLeft: "4mm" }}>
+              <Tick on={f.registration.hsrp} />
+              HSRP
+            </span>
+            {f.registration.hsrp && f.registration.hsrp_price && (
+              <span className='v'>{formatRupees(Number(f.registration.hsrp_price))}</span>
             )}
           </Row>
           <Row sn={17} label='FRAME NO'>
@@ -236,8 +259,12 @@ const PaperForm = ({ f }: { f: SaleForm }) => {
               NO
             </span>
           </Row>
-          <Row sn={25} label='MODE OF PAYMENT'>
-            <Boxes value={f.finance.mode_of_payment} n={20} />
+          <Row sn={25} label='TOTAL DOWN PAYMENT'>
+            {f.finance.down_payment ? (
+              <span className='v'>{formatRupees(Number(f.finance.down_payment))}</span>
+            ) : (
+              <Boxes value={f.finance.mode_of_payment} n={20} />
+            )}
           </Row>
         </div>
 
@@ -312,16 +339,7 @@ const PaperForm = ({ f }: { f: SaleForm }) => {
             </div>
           )}
           <div className='fld'>
-            Total price<span className='v'>{formatRupees(saleTotal(f))}</span>
-            {!f.finance.total_price && (
-              <span className='brk'>
-                Ex-showroom {formatRupees(Number(v.ex_showroom_price) || 0)}
-                {Number(f.insurance.insurance_price) > 0 && ` + Insurance ${formatRupees(Number(f.insurance.insurance_price))}`}
-                {Number(f.registration.registration_price) > 0 && ` + Registration ${formatRupees(Number(f.registration.registration_price))}`}
-                {plansTotal > 0 && ` + Plans ${formatRupees(plansTotal)}`}
-                {total > 0 && ` + Accessories ${formatRupees(total)}`}
-              </span>
-            )}
+            Total price<span className='v'>{formatRupees(bill.total)}</span>
           </div>
           <div className='fld'>
             REG. NO<span className='v'>{f.registration.registration_no}</span>
@@ -331,13 +349,71 @@ const PaperForm = ({ f }: { f: SaleForm }) => {
           </div>
           <div className='sig'>
             CUSTOMER SIGNATURE
-            <span className='v'>{signedByOtp || f.verification.customer_signature}</span>
+            <span className='v'>{signedByOtp || customerSignatureName(f)}</span>
           </div>
           <div className='sig'>
             DSE SIGNATURE
             <span className='v'>{f.verification.dse_signature}</span>
           </div>
         </div>
+      </div>
+      <div className='bills'>
+        <div className='bill green'>
+          <div className='bh'>BILL</div>
+          <BillLine k='Ex-showroom price' v={formatRupees(bill.exShowroom)} />
+          <BillLine
+            k={bill.insuranceTerm ? `Insurance (${bill.insuranceTerm})` : "Insurance"}
+            v={formatRupees(bill.insurance)}
+          />
+          <BillLine k='Registration' v={formatRupees(bill.registration)} />
+          <BillLine k='HSRP (number plate)' v={formatRupees(bill.hsrp)} />
+          {bill.plans.map((p) => (
+            <BillLine key={p.key} k={`${p.name} · ${p.years} yr`} v={formatRupees(p.price || 0)} />
+          ))}
+          {bill.accessories > 0 && <BillLine k='Accessories' v={formatRupees(bill.accessories)} />}
+          {bill.adjustment !== 0 && (
+            <BillLine
+              k='Adjustment (edited total)'
+              v={`${bill.adjustment < 0 ? "−" : "+"}${formatRupees(Math.abs(bill.adjustment))}`}
+            />
+          )}
+          <BillLine k='Total price' v={formatRupees(bill.total)} strong />
+          {bill.isCash && (
+            <>
+              <BillLine
+                k='Less: Paid by customer (cash)'
+                v={bill.cashPaid != null ? `−${formatRupees(bill.cashPaid)}` : "Not entered"}
+              />
+              <BillLine
+                k={bill.cashBalance === 0 ? "Balance (paid in full)" : "Balance due"}
+                v={formatRupees(bill.cashBalance)}
+                strong
+              />
+            </>
+          )}
+          {bill.isFinance && (
+            <>
+              <BillLine
+                k={approvedDownPayment != null ? "Less: Down payment (approved)" : "Less: Down payment (by customer)"}
+                v={`−${formatRupees(bill.downPayment)}`}
+              />
+              <BillLine
+                k={f.finance.financer_name ? `To be paid by bank (${f.finance.financer_name})` : "To be paid by bank"}
+                v={formatRupees(bill.byBank)}
+                strong
+              />
+            </>
+          )}
+        </div>
+        {bill.accessories > 0 && (
+          <div className='bill blue'>
+            <div className='bh'>WITHOUT ACCESSORIES</div>
+            <BillLine k='Total price' v={formatRupees(bill.total)} />
+            {/* Each accessory is already priced down the right-hand column. */}
+            <BillLine k='Less: Accessories (see the list on the right)' v={`−${formatRupees(bill.accessories)}`} />
+            <BillLine k='Total without accessories' v={formatRupees(bill.withoutAccessories)} strong />
+          </div>
+        )}
       </div>
       <div className='foot'>
         <span>
@@ -354,11 +430,34 @@ const PaperForm = ({ f }: { f: SaleForm }) => {
   );
 };
 
+/** A4 less the 8 mm @page margins. */
+const PRINTABLE_W_MM = 194;
+const PRINTABLE_H_MM = 281;
+const mmToPx = (mm: number) => (mm * 96) / 25.4;
+
+/** Shrinks the sheet (never enlarges it) so a long form — many plans, accessories
+ *  or wrapped values — still prints on a single A4 page. The width is widened by
+ *  the same factor, so the zoomed sheet still spans the page. */
+function fitToA4(doc: Document) {
+  const sheet = doc.querySelector<HTMLElement>(".sheet");
+  if (!sheet) return;
+  sheet.style.zoom = "";
+  sheet.style.width = "";
+  const height = sheet.getBoundingClientRect().height;
+  // A couple of px of slack, so rounding can't spill a last line onto page 2.
+  const max = mmToPx(PRINTABLE_H_MM) - 4;
+  if (height <= max) return;
+  const scale = max / height;
+  sheet.style.width = `${PRINTABLE_W_MM / scale}mm`;
+  sheet.style.zoom = String(scale);
+}
+
 /** Opens the print dialog for this form (Save as PDF to keep a file). */
 export function printSaleForm(form: SaleForm): void {
   const iframe = document.createElement("iframe");
   iframe.setAttribute("aria-hidden", "true");
-  iframe.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden";
+  // Off-screen but at the printable size, so the sheet can be measured to fit A4.
+  iframe.style.cssText = `position:fixed;left:-10000px;top:0;width:${PRINTABLE_W_MM}mm;height:${PRINTABLE_H_MM}mm;border:0;visibility:hidden`;
   document.body.appendChild(iframe);
 
   const win = iframe.contentWindow!;
@@ -371,6 +470,7 @@ export function printSaleForm(form: SaleForm): void {
 
   const root = createRoot(doc.getElementById("root")!);
   flushSync(() => root.render(<PaperForm f={form} />));
+  fitToA4(doc);
 
   let cleaned = false;
   const cleanup = () => {

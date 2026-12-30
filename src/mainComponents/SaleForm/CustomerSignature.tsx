@@ -38,7 +38,18 @@ const errMsg = (e: unknown, fallback: string): string => {
  * so the 12 hours applies to the verified signature (set by the server), not to
  * the code — send and confirm in the same sitting.
  */
-export default function CustomerSignature({ formId, phone }: { formId: string; phone: string }) {
+export default function CustomerSignature({
+  formId,
+  phone,
+  downPaymentAmount,
+  disabled,
+}: {
+  formId: string;
+  phone: string;
+  /** What the customer is confirming as paid (finance sales); sent with the verification. */
+  downPaymentAmount?: number;
+  disabled?: boolean;
+}) {
   const [verify, { isLoading: saving }] = useVerifyCustomerOtpMutation();
   const verifierRef = useRef<ReturnType<typeof createRecaptchaVerifier>>(null);
   const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(null);
@@ -77,16 +88,18 @@ export default function CustomerSignature({ formId, phone }: { formId: string; p
     }
   };
 
-  const confirm = async () => {
-    if (!confirmation) return;
+  // `value` is passed by the input's onChange when the 6th digit lands, before
+  // the `code` state has caught up.
+  const confirm = async (value: string = code) => {
+    if (!confirmation || value.length !== 6) return;
     setConfirming(true);
     try {
-      const result = await confirmation.confirm(code);
+      const result = await confirmation.confirm(value);
       const idToken = await result.user.getIdToken();
       // This only proves phone ownership. Left signed in, the Firebase session
       // would sit in the `auth` instance customer-scoped calls read from.
       await signOut(auth).catch(() => undefined);
-      await verify({ id: formId, idToken }).unwrap();
+      await verify({ id: formId, idToken, downPaymentAmount }).unwrap();
       toast.success("Customer verified");
       setConfirmation(null);
       setCode("");
@@ -97,7 +110,7 @@ export default function CustomerSignature({ formId, phone }: { formId: string; p
     }
   };
 
-  const busy = sending || confirming || saving;
+  const busy = sending || confirming || saving || !!disabled;
 
   return (
     <div className='space-y-2'>
@@ -114,9 +127,14 @@ export default function CustomerSignature({ formId, phone }: { formId: string; p
               maxLength={6}
               placeholder='6-digit code'
               value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+              disabled={busy}
+              onChange={(e) => {
+                const next = e.target.value.replace(/\D/g, "");
+                setCode(next);
+                if (next.length === 6 && !busy) confirm(next);
+              }}
             />
-            <Button size='sm' disabled={busy || code.length !== 6} onClick={confirm}>
+            <Button size='sm' disabled={busy || code.length !== 6} onClick={() => confirm()}>
               {(confirming || saving) && <Loader2 className='mr-1 h-3 w-3 animate-spin' />}
               Verify
             </Button>
@@ -129,7 +147,7 @@ export default function CustomerSignature({ formId, phone }: { formId: string; p
             className='text-amber-700 hover:text-amber-800'
             disabled={busy || !phone}
             onClick={() =>
-              verify({ id: formId, devBypass: true })
+              verify({ id: formId, devBypass: true, downPaymentAmount })
                 .unwrap()
                 .then(() => toast.success("OTP bypassed (development)"))
                 .catch((e) => toast.error(errMsg(e, "Bypass failed")))
