@@ -118,11 +118,14 @@ export const saleFormApi = apiSlice.injectEndpoints({
       invalidatesTags: ["SaleForm"],
     }),
 
-    verifyCustomerOtp: builder.mutation<MessageResponse, { id: string; idToken?: string; devBypass?: boolean }>({
-      query: ({ id, idToken, devBypass }) => ({
+    verifyCustomerOtp: builder.mutation<
+      MessageResponse,
+      { id: string; idToken?: string; devBypass?: boolean; downPaymentAmount?: number }
+    >({
+      query: ({ id, idToken, devBypass, downPaymentAmount }) => ({
         url: `/sale-forms/${id}/customer-otp/verify`,
         method: "POST",
-        body: devBypass ? { devBypass: true } : { idToken },
+        body: devBypass ? { devBypass: true, downPaymentAmount } : { idToken, downPaymentAmount },
       }),
       invalidatesTags: ["SaleForm"],
     }),

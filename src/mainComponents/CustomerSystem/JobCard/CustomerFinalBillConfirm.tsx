@@ -95,13 +95,15 @@ const [invoiceId, setInvoiceId] = useState("");
     }
   };
 
-  const handleVerifyOtp = async () => {
-    if (otp.length !== 6) {
+  // `code` is passed by the input's onChange when the 6th digit lands, before
+  // the `otp` state has caught up.
+  const handleVerifyOtp = async (code: string = otp) => {
+    if (code.length !== 6) {
       setOtpError("Enter the 6-digit OTP.");
       return;
     }
     try {
-      const res = await verifyOtp({ id: jobCardId, otp }).unwrap();
+      const res = await verifyOtp({ id: jobCardId, otp: code }).unwrap();
       setInvoiceNumber(res.data?.invoice?.invoiceNumber ?? "");
       setInvoiceId(res.data?.invoice?._id ?? "");
       setConfirmed(true);
@@ -287,17 +289,22 @@ const [invoiceId, setInvoiceId] = useState("");
           <div className="flex gap-2">
             <Input
               placeholder="6-digit OTP"
+              inputMode="numeric"
+              autoComplete="one-time-code"
               maxLength={6}
               value={otp}
               onChange={(e) => {
-                setOtp(e.target.value.replace(/\D/g, ""));
+                const next = e.target.value.replace(/\D/g, "");
+                setOtp(next);
                 setOtpError("");
+                if (next.length === 6 && !isVerifying) handleVerifyOtp(next);
               }}
+              disabled={isVerifying}
               className="font-mono tracking-widest text-center text-lg w-44"
             />
             <Button
               className="bg-red-600 hover:bg-red-700"
-              onClick={handleVerifyOtp}
+              onClick={() => handleVerifyOtp()}
               disabled={isVerifying || otp.length !== 6}
             >
               {isVerifying ? "Verifying..." : "Verify & Confirm"}

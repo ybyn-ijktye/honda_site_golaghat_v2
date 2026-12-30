@@ -36,6 +36,9 @@ import {
   accessoryLines,
   accessoryTotal,
   calculatedTotal,
+  INSURANCE_YEAR_OPTIONS,
+  insuranceTermText,
+  customerSignatureName,
   saleTotal,
   formatRupees,
   emptySaleForm,
@@ -58,6 +61,7 @@ import {
   onlyDigits,
 } from "@/lib/saleFormFormat";
 import { CheckField, SelectField, TextField } from "./formFields";
+import SaleBill from "./SaleFormBill";
 import OptionField from "./OptionField";
 import MembershipPicker from "./MembershipPicker";
 import { fireConfetti } from "@/lib/fireConfetti";
@@ -129,6 +133,10 @@ const formatErrors = (
     !/^\d{1,7}$/.test(f.registration.registration_price)
   )
     e.registration_price = "Up to 7 digits, numbers only";
+  if (f.registration.hsrp_price && !/^\d{1,5}$/.test(f.registration.hsrp_price))
+    e.hsrp_price = "Up to 5 digits, numbers only";
+  if (f.finance.down_payment && !/^\d{1,8}$/.test(f.finance.down_payment))
+    e.down_payment = "Up to 8 digits, numbers only";
   if (f.extra_accessories.some((a) => a.price && !a.name.trim()))
     e.extra_accessories = "Name the accessory that has a price";
   if (f.vehicle.cc && !/^\d{2,4}$/.test(f.vehicle.cc))
@@ -504,7 +512,7 @@ const SaleFormWizard = () => {
                   Edited · reset to {formatRupees(calculatedTotal(form))}
                 </button>
               ) : (
-                "Ex-showroom + plans + accessories"
+                "Ex-showroom + insurance + registration + HSRP + plans + accessories"
               )}
             </p>
           </div>
@@ -726,31 +734,38 @@ const SaleFormWizard = () => {
             <>
               <section className='space-y-2'>
                 <h3 className='text-sm font-semibold'>Insurance</h3>
-                <div className='grid grid-cols-1 sm:grid-cols-2 gap-2'>
-                  <CheckField
-                    label='1 + 5 year'
-                    checked={form.insurance.insurance_1_plus_5_year}
+                <div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
+                  <SelectField
+                    label='Insurance term (years)'
+                    value={form.insurance.insurance_years}
+                    options={INSURANCE_YEAR_OPTIONS}
                     onChange={(v) =>
-                      set("insurance", { insurance_1_plus_5_year: v })
+                      // Picking a term replaces the legacy 1+5 / 5 yr ticks.
+                      set("insurance", {
+                        insurance_years: v,
+                        insurance_1_plus_5_year: false,
+                        insurance_5_year: false,
+                      })
                     }
                   />
-                  <CheckField
-                    label='5 year'
-                    checked={form.insurance.insurance_5_year}
-                    onChange={(v) => set("insurance", { insurance_5_year: v })}
+                  <TextField
+                    label='Insurance price (₹)'
+                    inputMode='numeric'
+                    value={form.insurance.insurance_price}
+                    error={errors.insurance_price}
+                    onChange={(v) =>
+                      set("insurance", {
+                        insurance_price: onlyDigits(v, PRICE_MAX_DIGITS),
+                      })
+                    }
                   />
                 </div>
-                <TextField
-                  label='Insurance price (₹)'
-                  inputMode='numeric'
-                  value={form.insurance.insurance_price}
-                  error={errors.insurance_price}
-                  onChange={(v) =>
-                    set("insurance", {
-                      insurance_price: onlyDigits(v, PRICE_MAX_DIGITS),
-                    })
-                  }
-                />
+                {!form.insurance.insurance_years &&
+                  insuranceTermText(form.insurance) && (
+                    <p className='text-xs text-gray-500'>
+                      Saved earlier as {insuranceTermText(form.insurance)}
+                    </p>
+                  )}
               </section>
               <section className='space-y-2'>
                 <h3 className='text-sm font-semibold'>Registration</h3>
@@ -786,6 +801,29 @@ const SaleFormWizard = () => {
                     })
                   }
                 />
+                <div className='grid grid-cols-1 sm:grid-cols-2 gap-4 sm:items-end'>
+                  <CheckField
+                    label='HSRP (number plate)'
+                    checked={form.registration.hsrp}
+                    onChange={(v) =>
+                      set(
+                        "registration",
+                        v ? { hsrp: v } : { hsrp: v, hsrp_price: "" },
+                      )
+                    }
+                  />
+                  {form.registration.hsrp && (
+                    <TextField
+                      label='HSRP price (₹)'
+                      inputMode='numeric'
+                      value={form.registration.hsrp_price}
+                      error={errors.hsrp_price}
+                      onChange={(v) =>
+                        set("registration", { hsrp_price: onlyDigits(v, 5) })
+                      }
+                    />
+                  )}
+                </div>
               </section>
               <section className='space-y-2'>
                 <h3 className='text-sm font-semibold'>
@@ -949,9 +987,17 @@ const SaleFormWizard = () => {
                     onChange={(v) =>
                       set(
                         "finance",
+                        // The amount means something else on each side (cash
+                        // paid vs down payment), so a switch starts it fresh.
                         v === "Cash"
-                          ? { finance_or_cash: v, financer_name: "" }
-                          : { finance_or_cash: v },
+                          ? {
+                              finance_or_cash: v,
+                              financer_name: "",
+                              down_payment: "",
+                            }
+                          : v === form.finance.finance_or_cash
+                            ? { finance_or_cash: v }
+                            : { finance_or_cash: v, down_payment: "" },
                       )
                     }
                   />
@@ -966,12 +1012,54 @@ const SaleFormWizard = () => {
                       onChange={(v) => set("finance", { financer_name: v })}
                     />
                   )}
-                  <TextField
-                    label='Mode of payment'
-                    uppercase
-                    value={form.finance.mode_of_payment}
-                    onChange={(v) => set("finance", { mode_of_payment: v })}
-                  />
+                  {form.finance.finance_or_cash === "Cash" ? (
+                    <div className='space-y-1.5'>
+                      <TextField
+                        label='Cash amount paying (₹)'
+                        inputMode='numeric'
+                        value={form.finance.down_payment}
+                        error={errors.down_payment}
+                        onChange={(v) =>
+                          set("finance", { down_payment: onlyDigits(v, 8) })
+                        }
+                      />
+                      {/* Suggest the full total; Sales still confirms it by tapping. */}
+                      {Number(form.finance.down_payment) !==
+                        saleTotal(form) && (
+                        <button
+                          type='button'
+                          className='rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs text-emerald-900 hover:bg-emerald-100'
+                          onClick={() =>
+                            set("finance", {
+                              down_payment: String(saleTotal(form)),
+                            })
+                          }
+                        >
+                          + Full cash payment {formatRupees(saleTotal(form))}
+                        </button>
+                      )}
+                      {form.finance.down_payment &&
+                        Number(form.finance.down_payment) < saleTotal(form) && (
+                          <p className='text-xs text-amber-800'>
+                            {formatRupees(
+                              saleTotal(form) -
+                                Number(form.finance.down_payment),
+                            )}{" "}
+                            less than the total price.
+                          </p>
+                        )}
+                    </div>
+                  ) : (
+                    <TextField
+                      label='Total down payment paying (₹)'
+                      inputMode='numeric'
+                      value={form.finance.down_payment}
+                      error={errors.down_payment}
+                      onChange={(v) =>
+                        set("finance", { down_payment: onlyDigits(v, 8) })
+                      }
+                    />
+                  )}
                 </div>
               </section>
               <section className='space-y-3'>
@@ -1011,9 +1099,18 @@ const SaleFormWizard = () => {
                   />
                   <TextField
                     label='Customer signature (name)'
-                    value={form.verification.customer_signature}
+                    uppercase
+                    value={customerSignatureName(form)}
                     onChange={(v) =>
-                      set("verification", { customer_signature: v })
+                      // Matching the customer name stores nothing, so it keeps
+                      // following that field; anything else is kept as typed.
+                      set("verification", {
+                        customer_signature:
+                          v.trim().toUpperCase() ===
+                          customer.name.trim().toUpperCase()
+                            ? ""
+                            : v,
+                      })
                     }
                   />
                   <TextField
@@ -1049,35 +1146,10 @@ const SaleFormWizard = () => {
                 />
                 <Row k='Frame no.' v={formatFrame(vehicle.frame_no)} />
                 <Row k='Engine no.' v={formatEngine(vehicle.engine_no)} />
-                <Row
-                  k='Ex-showroom'
-                  v={
-                    vehicle.ex_showroom_price
-                      ? `₹${vehicle.ex_showroom_price}`
-                      : ""
-                  }
-                />
-                <Row
-                  k='Insurance'
-                  v={
-                    form.insurance.insurance_price
-                      ? `₹${form.insurance.insurance_price}`
-                      : ""
-                  }
-                />
-                <Row
-                  k='Registration'
-                  v={
-                    form.registration.registration_price
-                      ? `₹${form.registration.registration_price}`
-                      : ""
-                  }
-                />
                 <Row k='Finance / Cash' v={form.finance.finance_or_cash} />
                 {form.finance.finance_or_cash !== "Cash" && (
                   <Row k='Financer' v={form.finance.financer_name} />
                 )}
-                <Row k='Total price' v={formatRupees(saleTotal(form))} />
                 <Row
                   k='Accessories'
                   v={accessoryLines(form)
@@ -1088,15 +1160,8 @@ const SaleFormWizard = () => {
                     )
                     .join(", ")}
                 />
-                <Row
-                  k='Accessories total'
-                  v={
-                    accessoryTotal(accessoryLines(form))
-                      ? formatRupees(accessoryTotal(accessoryLines(form)))
-                      : ""
-                  }
-                />
               </dl>
+              <SaleBill form={form} />
               {missing.length > 0 ? (
                 <p className='rounded-lg bg-red-50 border border-red-200 text-red-700 px-3 py-2'>
                   Needed before you can submit: {missing.join(", ")}. You can

@@ -25,6 +25,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { printSaleForm } from "./printSaleForm";
+import SaleBill from "./SaleFormBill";
 import { useAppSelector } from "@/hooks/redux";
 import { selectUserRole } from "@/redux-store/slices/authSlice";
 import {
@@ -41,7 +42,8 @@ import {
   accessoryLines,
   accessoryTotal,
   DELETED_RETENTION_DAYS,
-  saleTotal,
+  insuranceTermText,
+  customerSignatureName,
   formatRupees,
   saleFormBasePath,
   STOCK_OUTCOME_LABEL,
@@ -71,6 +73,24 @@ const Field = ({ k, v }: { k: string; v?: string | boolean }) => (
           : "No"
         : v || <span className='text-gray-400'>—</span>}
     </dd>
+  </div>
+);
+
+/** A titled row inside a Section, so each group starts on its own line. */
+const SubGroup = ({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}) => (
+  <div className='col-span-full border-t pt-3 first:border-t-0 first:pt-0'>
+    <p className='mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500'>
+      {title}
+    </p>
+    <dl className='grid grid-cols-2 md:grid-cols-4 gap-x-4 gap-y-3'>
+      {children}
+    </dl>
   </div>
 );
 
@@ -136,10 +156,14 @@ const SaleFormDetail = () => {
         new Date(f.deletedAt).getTime() + DELETED_RETENTION_DAYS * 86_400_000,
       )
     : null;
-  // A cash sale has no down payment to record.
+  // Cash sale: the amount is the cash paid and is optional; finance sale: the down payment, required.
   const isCash = f.finance.finance_or_cash === "Cash";
+  // Starts from what Sales recorded until Finance types its own figure.
   const dp =
-    downPayment ?? f.financeReview?.downPaymentAmount?.toString() ?? "";
+    downPayment ??
+    f.financeReview?.downPaymentAmount?.toString() ??
+    f.finance.down_payment ??
+    "";
   const deleteRequested = !isDeleted && f.deleteRequest?.status === "REQUESTED";
   const editable =
     (role === "Sales" && ["DRAFT", "RETURNED"].includes(f.status)) ||
@@ -162,18 +186,27 @@ const SaleFormDetail = () => {
     }
   };
 
-  const otpVerified =
+  const otpSigned =
     !!f.customerOtp?.verifiedAt &&
     f.customerOtp.verifiedPhone === f.customer.mobile_no &&
     !!f.customerOtp.expiresAt &&
     new Date(f.customerOtp.expiresAt) > new Date();
+  // The OTP is the customer agreeing the amount (down payment, or cash paid) was
+  // paid, so a changed amount needs a fresh OTP (the server enforces this too).
+  // A cash sale with no amount needs only the signature.
+  const dpAmount = dp === "" ? undefined : Number(dp);
+  const confirmedDp = f.customerOtp?.downPaymentConfirmed;
+  const otpVerified =
+    otpSigned && (isCash && dpAmount == null ? true : confirmedDp === dpAmount);
+  const salesDp = f.finance.down_payment;
+  const payWord = isCash ? "cash payment" : "down payment";
   const approve = () =>
     run(
       () =>
         review({
           id: f._id,
           action: "approve",
-          downPaymentAmount: isCash || dp === "" ? undefined : Number(dp),
+          downPaymentAmount: dp === "" ? undefined : Number(dp),
           remarks,
         }).unwrap(),
       isCash ? "Approved" : "Approved with down payment recorded",
@@ -366,6 +399,48 @@ const SaleFormDetail = () => {
               <CardTitle className='text-base'>Final check</CardTitle>
             </CardHeader>
             <CardContent className='space-y-3'>
+              <div className='space-y-1.5'>
+                {isCash ? (
+                  <Label>Cash amount paid (₹)</Label>
+                ) : (
+                  <Label>
+                    Down payment amount (₹){" "}
+                    <span className='text-red-600'>*</span>{" "}
+                    <span className='text-xs font-normal text-gray-500'>
+                      required for a finance sale
+                    </span>
+                  </Label>
+                )}
+                <Input
+                  className='max-w-xs'
+                  inputMode='decimal'
+                  value={formatAmount(dp)}
+                  onChange={(e) =>
+                    setDownPayment(
+                      e.target.value
+                        .replace(/[^\d.]/g, "")
+                        .replace(/^(\d{0,6})\d*/, "$1"),
+                    )
+                  }
+                />
+                {salesDp ? (
+                  Number(salesDp) !== dpAmount && (
+                    <p className='text-xs text-gray-500'>
+                      Sales entered {formatRupees(Number(salesDp))}
+                    </p>
+                  )
+                ) : dpAmount == null ? (
+                  <p className='rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900'>
+                    {isCash
+                      ? "Cash amount was not mentioned by the Sales team. Enter what the customer paid, so they confirm it with the OTP."
+                      : "Down payment was not mentioned by the Sales team. Ask the customer and enter it before sending the OTP."}
+                  </p>
+                ) : (
+                  <p className='text-xs text-gray-500'>
+                    Not mentioned by Sales; entered by Finance.
+                  </p>
+                )}
+              </div>
               {f.status === "PENDING_FINANCE" && (
                 <div className='rounded-lg border bg-gray-50 p-3 space-y-2'>
                   <p className='text-sm font-medium'>
@@ -376,40 +451,51 @@ const SaleFormDetail = () => {
                   </p>
                   {otpVerified && f.customerOtp?.expiresAt ? (
                     <p className='text-xs text-gray-500'>
+                      {confirmedDp != null &&
+                        dpAmount != null &&
+                        `The customer agreed the ${payWord} of ${formatRupees(confirmedDp)} is paid. `}
                       Valid until{" "}
                       {new Date(f.customerOtp.expiresAt).toLocaleString()}
                     </p>
                   ) : (
                     <>
+                      {otpSigned && (
+                        <p className='rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900'>
+                          {confirmedDp != null
+                            ? `The customer confirmed ${formatRupees(confirmedDp)}, but the ${payWord} is now ${dpAmount != null ? formatRupees(dpAmount) : "blank"}.`
+                            : `The customer was verified before the ${payWord} was entered.`}{" "}
+                          Send a new code so they confirm this amount.
+                        </p>
+                      )}
                       <p className='text-xs text-gray-600'>
                         Firebase texts a code to{" "}
                         {f.customer.mobile_no || "the customer"}; the customer
-                        reads it out and you enter it. Once verified, the
-                        signature is valid for 12 hours. Approving registers the
-                        customer and marks the bike sold.
+                        reads it out and you enter it.{" "}
+                        {(!isCash || dpAmount != null) && (
+                          <strong>
+                            By sharing the code, the customer agrees the{" "}
+                            {payWord} of{" "}
+                            {dpAmount != null ? formatRupees(dpAmount) : "₹—"}{" "}
+                            has been paid successfully.{" "}
+                          </strong>
+                        )}
+                        Once verified, the signature is valid for 12 hours.
+                        Approving registers the customer and marks the bike
+                        sold.
                       </p>
+                      {!isCash && dpAmount == null && (
+                        <p className='text-xs text-amber-800'>
+                          Enter the down payment above to send the code.
+                        </p>
+                      )}
                       <CustomerSignature
                         formId={f._id}
                         phone={f.customer.mobile_no}
+                        downPaymentAmount={dpAmount}
+                        disabled={!isCash && dpAmount == null}
                       />
                     </>
                   )}
-                </div>
-              )}
-              {!isCash && (
-                <div className='space-y-1.5 max-w-xs'>
-                  <Label>Down payment amount (₹)</Label>
-                  <Input
-                    inputMode='decimal'
-                    value={formatAmount(dp)}
-                    onChange={(e) =>
-                      setDownPayment(
-                        e.target.value
-                          .replace(/[^\d.]/g, "")
-                          .replace(/^(\d{0,6})\d*/, "$1"),
-                      )
-                    }
-                  />
                 </div>
               )}
               <div className='space-y-1.5'>
@@ -430,7 +516,12 @@ const SaleFormDetail = () => {
                     <button
                       key={text}
                       type='button'
-                      className='rounded-full border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-600 hover:border-gray-400 hover:text-gray-900'
+                      className={`rounded-full border px-2.5 py-1 text-xs ${
+                        // The one positive remark stands out from the problems.
+                        text === "Down payment verified"
+                          ? "border-green-800 bg-green-800 text-white hover:bg-green-900"
+                          : "border-gray-200 bg-white text-gray-600 hover:border-gray-400 hover:text-gray-900"
+                      }`}
                       onClick={() =>
                         setRemarks((r) =>
                           r.includes(text)
@@ -472,6 +563,19 @@ const SaleFormDetail = () => {
                   </Button>
                 )}
               </div>
+              {/* Why Approve is greyed out, or that it has just switched on. */}
+              {f.status === "PENDING_FINANCE" &&
+                (otpVerified && (isCash || dp !== "") ? (
+                  <p className='text-xs font-medium text-green-700'>
+                    ✓ OTP verified. The Approve button is now active.
+                  </p>
+                ) : (
+                  <p className='text-xs text-amber-800'>
+                    {!isCash && dp === ""
+                      ? "Enter the down payment, then verify the customer's OTP to approve."
+                      : "Verify the customer's OTP to approve."}
+                  </p>
+                ))}
             </CardContent>
           </Card>
         )}
@@ -480,8 +584,8 @@ const SaleFormDetail = () => {
         f.financeReview?.downPaymentAmount != null &&
         role !== "Finance" && (
           <div className='rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-900'>
-            Approved by {f.financeReview.reviewedByName || "Finance"} · Down
-            payment{" "}
+            Approved by {f.financeReview.reviewedByName || "Finance"} ·{" "}
+            {isCash ? "Cash paid" : "Down payment"}{" "}
             <strong>
               ₹{f.financeReview.downPaymentAmount.toLocaleString("en-IN")}
             </strong>
@@ -557,29 +661,42 @@ const SaleFormDetail = () => {
       )}
 
       <Section title='Insurance, registration & membership'>
-        <Field k='Insurance 1+5 yr' v={f.insurance.insurance_1_plus_5_year} />
-        <Field k='Insurance 5 yr' v={f.insurance.insurance_5_year} />
-        <Field
-          k='Insurance price'
-          v={f.insurance.insurance_price && `₹${f.insurance.insurance_price}`}
-        />
-        <Field k='Registration' v={f.registration.registration} />
-        <Field
-          k='Registration price'
-          v={
-            f.registration.registration_price &&
-            `₹${f.registration.registration_price}`
-          }
-        />
-        <Field k='Reg. no.' v={f.registration.registration_no} />
-        <Field
-          k='Registration application no. or A.No.'
-          v={f.registration.application_no}
-        />
-        <Field k='EW' v={planText(f, "ew")} />
-        <Field k='AMC' v={planText(f, "amc")} />
-        <Field k='Joy Club' v={planText(f, "joy_club")} />
-        <Field k='RSA' v={planText(f, "rsa")} />
+        <SubGroup title='Insurance'>
+          <Field k='Insurance term' v={insuranceTermText(f.insurance)} />
+          <Field
+            k='Insurance price'
+            v={f.insurance.insurance_price && `₹${f.insurance.insurance_price}`}
+          />
+        </SubGroup>
+        <SubGroup title='Registration'>
+          <Field k='Registration' v={f.registration.registration} />
+          <Field
+            k='Registration price'
+            v={
+              f.registration.registration_price &&
+              `₹${f.registration.registration_price}`
+            }
+          />
+          <Field
+            k='HSRP'
+            v={
+              f.registration.hsrp && f.registration.hsrp_price
+                ? `Yes · ${formatRupees(Number(f.registration.hsrp_price))}`
+                : f.registration.hsrp
+            }
+          />
+          <Field k='Reg. no.' v={f.registration.registration_no} />
+          <Field
+            k='Registration application no. or A.No.'
+            v={f.registration.application_no}
+          />
+        </SubGroup>
+        <SubGroup title='Value Added Services'>
+          <Field k='EW' v={planText(f, "ew")} />
+          <Field k='AMC' v={planText(f, "amc")} />
+          <Field k='Joy Club' v={planText(f, "joy_club")} />
+          <Field k='RSA' v={planText(f, "rsa")} />
+        </SubGroup>
       </Section>
 
       <Section title='Accessories'>
@@ -608,19 +725,48 @@ const SaleFormDetail = () => {
       </Section>
 
       <Section title='Payment, nominee & verification'>
-        <Field k='Finance / Cash' v={f.finance.finance_or_cash} />
-        {f.finance.finance_or_cash !== "Cash" && (
-          <Field k='Financer' v={f.finance.financer_name} />
-        )}
-        <Field k='Total price' v={formatRupees(saleTotal(f))} />
-        <Field k='Mode of payment' v={f.finance.mode_of_payment} />
-        <Field k='Nominee' v={f.nominee.name} />
-        <Field k='Nominee relation' v={f.nominee.relation} />
-        <Field k='PDI' v={f.verification.pdi} />
-        <Field k="Executive's name" v={f.verification.executive_name} />
-        <Field k='R.S.A consent' v={f.verification.rsa_consent} />
-        <Field k='Customer signature' v={f.verification.customer_signature} />
-        <Field k='DSE signature' v={f.verification.dse_signature} />
+        <SubGroup title='Payment'>
+          <Field k='Finance / Cash' v={f.finance.finance_or_cash} />
+          {f.finance.finance_or_cash !== "Cash" && (
+            <Field k='Financer' v={f.finance.financer_name} />
+          )}
+          {f.finance.mode_of_payment && (
+            <Field k='Mode of payment (old)' v={f.finance.mode_of_payment} />
+          )}
+        </SubGroup>
+        <div className='col-span-full grid gap-3 md:grid-cols-2 md:items-start'>
+          <SaleBill
+            form={f}
+            approvedDownPayment={
+              f.financeReview?.downPaymentAmount ?? undefined
+            }
+          />
+        </div>
+        <SubGroup title='Nominee'>
+          <Field k='Nominee' v={f.nominee.name} />
+          <Field k='Nominee relation' v={f.nominee.relation} />
+        </SubGroup>
+        <SubGroup title='Verification'>
+          <Field k='PDI' v={f.verification.pdi} />
+          <Field k="Executive's name" v={f.verification.executive_name} />
+          <Field k='R.S.A consent' v={f.verification.rsa_consent} />
+          <Field
+            k='Customer OTP'
+            v={
+              f.customerOtp?.verifiedAt
+                ? [
+                    `Verified ${new Date(f.customerOtp.verifiedAt).toLocaleString("en-IN")}`,
+                    f.customerOtp.downPaymentConfirmed != null &&
+                      `agreed ${formatRupees(f.customerOtp.downPaymentConfirmed)} paid`,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                : "Not verified"
+            }
+          />
+          <Field k='Customer signature' v={customerSignatureName(f)} />
+          <Field k='DSE signature' v={f.verification.dse_signature} />
+        </SubGroup>
       </Section>
 
       <Dialog

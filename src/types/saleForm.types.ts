@@ -43,8 +43,11 @@ export interface SaleFormData {
     engine_no: string;
   };
   insurance: {
+    /** Legacy ticks from before the year picker; only older forms have them set. */
     insurance_1_plus_5_year: boolean;
     insurance_5_year: boolean;
+    /** Term in years, "1"–"16"; empty = not chosen. */
+    insurance_years: string;
     /** ₹, digits only (up to 7). */
     insurance_price: string;
   };
@@ -54,6 +57,10 @@ export interface SaleFormData {
     application_no: string;
     /** ₹, digits only (up to 7). */
     registration_price: string;
+    /** High-security number plate; counted in the total only when ticked. */
+    hsrp: boolean;
+    /** ₹, digits only (up to 5). */
+    hsrp_price: string;
   };
   membership: { ew: boolean; amc: boolean; joy_club: boolean; rsa: boolean };
   accessories: Record<(typeof ACCESSORY_KEYS)[number], boolean>;
@@ -68,6 +75,9 @@ export interface SaleFormData {
     /** Typed-in total; empty = use the calculated one (see saleTotal). */
     total_price: string;
     finance_or_cash: string;
+    /** ₹, digits only — the down payment on a finance sale; on a cash sale, the cash paid. */
+    down_payment: string;
+    /** Legacy free text, replaced by down_payment; only older forms have it. */
     mode_of_payment: string;
   };
   nominee: { name: string; relation: string };
@@ -93,7 +103,6 @@ export const ACCESSORY_KEYS = [
   "leg_guard",
   "buzzer",
   "guard",
-  "hsrp",
 ] as const;
 
 export const ACCESSORY_LABELS: Record<(typeof ACCESSORY_KEYS)[number], string> = {
@@ -109,7 +118,6 @@ export const ACCESSORY_LABELS: Record<(typeof ACCESSORY_KEYS)[number], string> =
   leg_guard: "Leg guard",
   buzzer: "Buzzer",
   guard: "Guard",
-  hsrp: "HSRP",
 };
 
 export const emptySaleForm = (): SaleFormData => ({
@@ -139,14 +147,21 @@ export const emptySaleForm = (): SaleFormData => ({
     frame_no: "",
     engine_no: "",
   },
-  insurance: { insurance_1_plus_5_year: false, insurance_5_year: false, insurance_price: "" },
-  registration: { registration: false, registration_no: "", application_no: "", registration_price: "" },
+  insurance: { insurance_1_plus_5_year: false, insurance_5_year: false, insurance_years: "", insurance_price: "" },
+  registration: {
+    registration: false,
+    registration_no: "",
+    application_no: "",
+    registration_price: "",
+    hsrp: false,
+    hsrp_price: "",
+  },
   membership: { ew: false, amc: false, joy_club: false, rsa: false },
   accessories: Object.fromEntries(ACCESSORY_KEYS.map((k) => [k, false])) as SaleFormData["accessories"],
   accessory_prices: Object.fromEntries(ACCESSORY_KEYS.map((k) => [k, ""])) as SaleFormData["accessory_prices"],
   extra_accessories: [],
   vas_plans: [],
-  finance: { financer_name: "", total_price: "", finance_or_cash: "", mode_of_payment: "" },
+  finance: { financer_name: "", total_price: "", finance_or_cash: "", down_payment: "", mode_of_payment: "" },
   nominee: { name: "", relation: "" },
   verification: {
     pdi: "",
@@ -175,6 +190,8 @@ export interface SaleForm extends SaleFormData {
     verifiedPhone?: string;
     /** The signature stays usable for approval until then (12 h). */
     expiresAt?: string;
+    /** Down payment (₹) the customer confirmed as paid with this OTP. */
+    downPaymentConfirmed?: number;
   };
   stockSync?: {
     outcome: "SOLD" | "NOT_FOUND" | "ALREADY_SOLD" | "OTHER_BRANCH" | "NO_FRAME_NO";
@@ -250,17 +267,67 @@ export const accessoryLines = (
 export const accessoryTotal = (lines: { price: string }[]): number =>
   lines.reduce((sum, a) => sum + (Number(a.price) || 0), 0);
 
+export const INSURANCE_YEAR_OPTIONS = Array.from({ length: 16 }, (_, i) => String(i + 1));
+
+/** "3 years", or the legacy 1+5 / 5 yr tick on forms saved before the year picker. */
+export const insuranceTermText = (ins: SaleFormData["insurance"]): string =>
+  ins.insurance_years
+    ? `${ins.insurance_years} year${ins.insurance_years === "1" ? "" : "s"}`
+    : [ins.insurance_1_plus_5_year && "1 + 5 year", ins.insurance_5_year && "5 year"].filter(Boolean).join(", ");
+
+/** Who signs for the customer: the name typed in, else the customer's own name
+ *  (kept live, so a corrected customer name carries through). */
+export const customerSignatureName = (f: SaleFormData): string =>
+  f.verification.customer_signature || f.customer.name;
+
 export const formatRupees = (n: number): string => `₹${n.toLocaleString("en-IN")}`;
 
-/** Ex-showroom price + insurance + registration + the plan of each ticked
+/** HSRP price when the plate is ticked, else 0. */
+export const hsrpPrice = (f: SaleFormData): number =>
+  f.registration?.hsrp ? Number(f.registration.hsrp_price) || 0 : 0;
+
+/** Ex-showroom price + insurance + registration + HSRP + the plan of each ticked
  *  warranty / membership box + priced accessories. */
 export const calculatedTotal = (f: SaleFormData): number =>
   (Number(f.vehicle.ex_showroom_price) || 0) +
   (Number(f.insurance?.insurance_price) || 0) +
   (Number(f.registration?.registration_price) || 0) +
+  hsrpPrice(f) +
   (f.vas_plans ?? []).filter((p) => f.membership?.[p.key]).reduce((sum, p) => sum + (p.price || 0), 0) +
   accessoryTotal(accessoryLines(f));
 
 /** What the form is worth: Sales' own figure when they typed one, else the calculated one. */
 export const saleTotal = (f: SaleFormData): number =>
   f.finance?.total_price ? Number(f.finance.total_price) || 0 : calculatedTotal(f);
+
+/** The bill behind the total, shared by the review step and the printed form so they
+ *  always agree. `adjustment` is the gap when Sales typed their own total; `byBank` is
+ *  what is left after the customer's down payment on a finance sale. */
+export const saleBill = (f: SaleFormData, approvedPaid?: number) => {
+  // Finance's approved figure once there is one, else what Sales entered.
+  const paid = approvedPaid ?? (f.finance.down_payment ? Number(f.finance.down_payment) || 0 : undefined);
+  const downPayment = paid ?? 0;
+  const plans = (f.vas_plans ?? []).filter((p) => f.membership?.[p.key]);
+  const accessories = accessoryTotal(accessoryLines(f));
+  const total = saleTotal(f);
+  return {
+    exShowroom: Number(f.vehicle.ex_showroom_price) || 0,
+    insurance: Number(f.insurance?.insurance_price) || 0,
+    insuranceTerm: insuranceTermText(f.insurance),
+    registration: Number(f.registration?.registration_price) || 0,
+    hsrp: hsrpPrice(f),
+    plans,
+    plansTotal: plans.reduce((sum, p) => sum + (p.price || 0), 0),
+    accessories,
+    adjustment: total - calculatedTotal(f),
+    total,
+    withoutAccessories: total - accessories,
+    isFinance: f.finance.finance_or_cash === "Finance",
+    isCash: f.finance.finance_or_cash === "Cash",
+    downPayment,
+    byBank: total - downPayment,
+    // Cash sale: the cash paid (undefined = not entered) and anything still owed.
+    cashPaid: paid,
+    cashBalance: total - downPayment,
+  };
+};

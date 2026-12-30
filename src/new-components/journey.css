@@ -117,3 +117,10 @@ html.journey-page body {
   overflow-x: clip;
   scroll-behavior: auto;
 }
+/* The global `scrollbar-gutter: stable` reserves a track the fixed header and
+   full-bleed stage stop short of, which shows as an empty strip on the right
+   wherever the scrollbar itself isn't drawn (overlay scrollbars, screenshots).
+   Same release as html.auth-screen in index.css. */
+html.journey-page {
+  scrollbar-gutter: auto;
+}
